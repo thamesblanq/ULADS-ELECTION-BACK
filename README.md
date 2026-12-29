@@ -1,126 +1,360 @@
-<p align="center">
-  <a href="http://nestjs.com/" target="blank"><img src="https://nestjs.com/img/logo-small.svg" width="120" alt="Nest Logo" /></a>
-</p>
+# ULADS Election Management System (EMS)
 
-[circleci-image]: https://img.shields.io/circleci/build/github/nestjs/nest/master?token=abc123def456
-[circleci-url]: https://circleci.com/gh/nestjs/nest
+A web-based Election Management System built for the **University of Lagos Association of Dental Students (ULADS)** to support the administration and conduct of student elections.
 
-  <p align="center">A progressive <a href="http://nodejs.org" target="_blank">Node.js</a> framework for building efficient and scalable server-side applications.</p>
-    <p align="center">
-<a href="https://www.npmjs.com/~nestjscore" target="_blank"><img src="https://img.shields.io/npm/v/@nestjs/core.svg" alt="NPM Version" /></a>
-<a href="https://www.npmjs.com/~nestjscore" target="_blank"><img src="https://img.shields.io/npm/l/@nestjs/core.svg" alt="Package License" /></a>
-<a href="https://www.npmjs.com/~nestjscore" target="_blank"><img src="https://img.shields.io/npm/dm/@nestjs/common.svg" alt="NPM Downloads" /></a>
-<a href="https://circleci.com/gh/nestjs/nest" target="_blank"><img src="https://img.shields.io/circleci/build/github/nestjs/nest/master" alt="CircleCI" /></a>
-<a href="https://discord.gg/G7Qnnhy" target="_blank"><img src="https://img.shields.io/badge/discord-online-brightgreen.svg" alt="Discord"/></a>
-<a href="https://opencollective.com/nest#backer" target="_blank"><img src="https://opencollective.com/nest/backers/badge.svg" alt="Backers on Open Collective" /></a>
-<a href="https://opencollective.com/nest#sponsor" target="_blank"><img src="https://opencollective.com/nest/sponsors/badge.svg" alt="Sponsors on Open Collective" /></a>
-  <a href="https://paypal.me/kamilmysliwiec" target="_blank"><img src="https://img.shields.io/badge/Donate-PayPal-ff3f59.svg" alt="Donate us"/></a>
-    <a href="https://opencollective.com/nest#sponsor"  target="_blank"><img src="https://img.shields.io/badge/Support%20us-Open%20Collective-41B883.svg" alt="Support us"></a>
-  <a href="https://twitter.com/nestframework" target="_blank"><img src="https://img.shields.io/twitter/follow/nestframework.svg?style=social&label=Follow" alt="Follow us on Twitter"></a>
-</p>
-  <!--[![Backers on Open Collective](https://opencollective.com/nest/backers/badge.svg)](https://opencollective.com/nest#backer)
-  [![Sponsors on Open Collective](https://opencollective.com/nest/sponsors/badge.svg)](https://opencollective.com/nest#sponsor)-->
+The system provides a centralized platform for election administration, student voter registration, candidate management, ballot submission, election monitoring, and results reporting.
 
-## Description
+The backend is built with **NestJS, TypeScript, and PostgreSQL**, using raw SQL queries for database operations.
 
-[Nest](https://github.com/nestjs/nest) framework TypeScript starter repository.
+---
 
-## Project setup
+## Features
 
-```bash
-$ pnpm install
+### Authentication and Access Control
+
+- Separate authentication strategies for administrators and students.
+- JWT-based authentication.
+- Role-specific protected API endpoints.
+- Argon2 password hashing for administrator credentials.
+- Email-based one-time password (OTP) authentication for students.
+
+### Student Management
+
+- Student registration using matriculation number, email, full name, and academic class.
+- Registration approval and rejection by administrators.
+- Registration status tracking.
+- Student profile retrieval.
+
+### Election Management
+
+- Create, retrieve, update, and manage elections.
+- Election lifecycle management:
+  - Draft
+  - Scheduled
+  - Active
+  - Closed
+- Create and manage multiple positions within an election.
+- Restrict election and position modifications once an election becomes active or closed.
+
+### Candidate Management
+
+- Add candidates to specific election positions.
+- Store candidate names, academic levels, photographs (via image URLs), and manifestos.
+- Approve or reject candidate applications.
+- Track candidate review status and rejection reasons.
+- Restrict candidate modifications once an election is active or closed.
+
+### Voter Management
+
+- Enroll eligible, approved students into an election.
+- Retrieve election voter lists.
+- Search and view voter participation statistics.
+- Remove voters before an election becomes active.
+
+### Voting
+
+- Retrieve eligible students' ballots.
+- Display approved candidates by position.
+- Validate candidate and position selections.
+- Prevent duplicate voting.
+- Record ballot submissions transactionally.
+- Track voter participation separately from individual ballot selections.
+
+### Election Results
+
+- Retrieve results for closed elections.
+- Calculate votes received by candidates.
+- Identify winners and tied positions.
+- Calculate voter turnout and participation statistics.
+- Handle positions without approved candidates or recorded votes.
+
+### Dashboards and Audit Logging
+
+- Administrative overview statistics.
+- Election summaries and participation statistics.
+- Student dashboard and election information.
+- Recent administrative activity.
+- Audit logs for administrative actions.
+
+---
+
+## Technology Stack
+
+| Technology        | Purpose                    |
+| ----------------- | -------------------------- |
+| NestJS            | Backend framework          |
+| TypeScript        | Programming language       |
+| PostgreSQL        | Relational database        |
+| Neon              | Hosted PostgreSQL database |
+| Node.js           | Runtime environment        |
+| `pg`              | PostgreSQL database driver |
+| Passport.js       | Authentication strategies  |
+| JWT               | Authentication tokens      |
+| Argon2            | Password and OTP hashing   |
+| Resend            | Email delivery             |
+| class-validator   | Request validation         |
+| class-transformer | Request transformation     |
+| Swagger / OpenAPI | API documentation          |
+
+---
+
+## Architecture
+
+The backend follows a modular architecture using NestJS modules.
+
+Each major feature is separated into its own module, with controllers handling HTTP requests and services containing business logic.
+
+Database operations are performed using PostgreSQL and parameterized SQL queries through the `pg` package. No ORM is used.
+
+### Project Structure
+
+```text
+src/
+├── auth/
+│   ├── admin-auth/
+│   ├── student-auth/
+│   └── strategies/
+│
+├── database/
+│
+├── students/
+│
+├── elections/
+│
+├── candidates/
+│
+├── election-voters/
+│
+├── voting/
+│
+├── election-results/
+│
+├── admin-dashboard/
+│
+├── student-dashboard/
+│
+├── audit-logs/
+│
+├── app.module.ts
+└── main.ts
 ```
 
-## Compile and run the project
+---
 
-```bash
-# development
-$ pnpm run start
+## Database Design
 
-# watch mode
-$ pnpm run start:dev
+The application uses PostgreSQL with UUID-based primary keys and relational constraints.
 
-# production mode
-$ pnpm run start:prod
+Major database tables include:
+
+| Table                | Description                                           |
+| -------------------- | ----------------------------------------------------- |
+| `admins`             | Administrator accounts                                |
+| `students`           | Official student records and registration information |
+| `student_login_otps` | Student login OTP records                             |
+| `elections`          | Election information and lifecycle status             |
+| `election_positions` | Positions available within elections                  |
+| `candidates`         | Candidate profiles and approval status                |
+| `election_voters`    | Students eligible to vote in each election            |
+| `election_ballots`   | Submitted ballots                                     |
+| `ballot_selections`  | Candidate selections within submitted ballots         |
+| `audit_logs`         | Administrative activity records                       |
+
+### Ballot Privacy
+
+The voting implementation separates voter participation tracking from individual ballot selections.
+
+The `election_voters` table tracks whether an eligible student has voted, while submitted ballot selections are stored separately from the student's identity.
+
+This separation is intended to support secret-ballot voting.
+
+---
+
+## API Documentation
+
+The backend uses Swagger/OpenAPI for API documentation.
+
+When the application is running, access the documentation at:
+
+```text
+/api/docs
 ```
 
-## Run tests
+### Main API Routes
+
+| Module                 | Method | Endpoint                               |
+| ---------------------- | ------ | -------------------------------------- |
+| Admin Authentication   | POST   | `/auth/admin/login`                    |
+| Admin Authentication   | GET    | `/auth/admin/me`                       |
+| Student Authentication | POST   | `/auth/student/request-otp`            |
+| Student Authentication | POST   | `/auth/student/verify-otp`             |
+| Student Authentication | GET    | `/auth/student/me`                     |
+| Student Registration   | POST   | `/students/register`                   |
+| Elections              | GET    | `/elections`                           |
+| Elections              | POST   | `/elections`                           |
+| Elections              | GET    | `/elections/:id`                       |
+| Elections              | PATCH  | `/elections/:id`                       |
+| Positions              | POST   | `/elections/:electionId/positions`     |
+| Positions              | GET    | `/elections/:electionId/positions`     |
+| Candidates             | POST   | `/candidates/positions/:positionId`    |
+| Candidates             | GET    | `/candidates/positions/:positionId`    |
+| Voter Management       | POST   | `/elections/:electionId/voters/enroll` |
+| Voting                 | GET    | `/voting/elections/:electionId/ballot` |
+| Voting                 | POST   | `/voting/elections/:electionId/ballot` |
+| Results                | GET    | `/election-results/:electionId`        |
+| Admin Dashboard        | GET    | `/admin-dashboard/overview`            |
+| Student Dashboard      | GET    | `/student-dashboard/overview`          |
+| Audit Logs             | GET    | `/audit-logs`                          |
+
+All administrative endpoints require administrator authentication. Student-specific endpoints require student authentication, except public registration and OTP authentication endpoints.
+
+Refer to Swagger for complete request parameters, response schemas, and available routes.
+
+---
+
+## Getting Started
+
+### Prerequisites
+
+Ensure you have the following installed:
+
+- Node.js
+- pnpm
+- PostgreSQL database or a Neon PostgreSQL account
+- Git
+
+### 1. Clone the Repository
 
 ```bash
-# unit tests
-$ pnpm run test
-
-# e2e tests
-$ pnpm run test:e2e
-
-# test coverage
-$ pnpm run test:cov
+git clone <https://github.com/thamesblanq/ULADS-ELECTION-BACK>
 ```
+
+Navigate to the backend directory:
+
+```bash
+cd <https://github.com/thamesblanq/ULADS-ELECTION-BACK>/backend
+```
+
+If the repository contains only the backend, navigate directly into the cloned repository instead.
+
+### 2. Install Dependencies
+
+```bash
+pnpm install
+```
+
+### 3. Configure Environment Variables
+
+Create a `.env` file in the backend root directory.
+
+```env
+PORT=3000
+
+DATABASE_URL=your_postgresql_connection_string
+
+JWT_ADMIN_SECRET=your_admin_jwt_secret
+JWT_STUDENT_SECRET=your_student_jwt_secret
+
+RESEND_API_KEY=your_resend_api_key
+EMAIL_FROM=your_verified_sender_email
+```
+
+Replace the placeholder values with your actual credentials.
+
+**Never commit your `.env` file or expose your database credentials, JWT secrets, or email API keys.**
+
+### 4. Build the Application
+
+```bash
+pnpm build
+```
+
+### 5. Run the Application
+
+Development mode:
+
+```bash
+pnpm start:dev
+```
+
+Production mode:
+
+```bash
+pnpm start:prod
+```
+
+The application listens on port `3000` by default, unless another port is supplied through the `PORT` environment variable.
+
+---
 
 ## Deployment
 
-When you're ready to deploy your NestJS application to production, there are some key steps you can take to ensure it runs as efficiently as possible. Check out the [deployment documentation](https://docs.nestjs.com/deployment) for more information.
+The backend is intended to be deployed as a Render Web Service, with Neon PostgreSQL providing the hosted database.
 
-If you are looking for a cloud-based platform to deploy your NestJS application, check out [Mau](https://mau.nestjs.com), our official platform for deploying NestJS applications on AWS. Mau makes deployment straightforward and fast, requiring just a few simple steps:
+### Render Configuration
 
-```bash
-$ pnpm install -g @nestjs/mau
-$ mau deploy
+| Setting        | Value                                          |
+| -------------- | ---------------------------------------------- |
+| Runtime        | Node                                           |
+| Root Directory | `backend` if using a monorepo                  |
+| Build Command  | `pnpm install --frozen-lockfile && pnpm build` |
+| Start Command  | `pnpm start:prod`                              |
+
+Configure the required environment variables in the Render dashboard.
+
+The deployed API's Swagger documentation will be available at:
+
+```text
+https://YOUR-RENDER-SERVICE-URL/api/docs
 ```
 
-With Mau, you can deploy your application in just a few clicks, allowing you to focus on building features rather than managing infrastructure.
+Deployment status and the live API URL will be added once deployment is complete.
 
-## Observability
+---
 
-In production applications, observability is essential for understanding how your system behaves, detecting issues early, and maintaining reliable performance.
+## Security Considerations
 
-[NestJS Observe](https://observe.nestjs.com) automatically instruments your NestJS application, giving you deep visibility into your system with minimal setup:
+The backend incorporates several security measures:
 
-- **Distributed tracing:** Follow requests across services and understand how they flow through your system.
-- **Waterfall analysis:** Visualize request execution and identify slow operations, bottlenecks, and unexpected delays.
-- **Performance analysis:** Analyze application performance in real time and quickly pinpoint areas that need optimization.
-- **Metrics:** Track key application and infrastructure metrics to understand system health and performance trends.
-- **Logging:** Centralize and correlate logs with traces and other telemetry to make debugging easier.
-- **Error tracking:** Detect errors quickly and investigate their root causes with the surrounding context.
-- **SLA monitoring:** Track service-level objectives and identify when your application is approaching or exceeding defined thresholds.
-- **Alarms and alerts:** Set up alerts for critical errors, performance degradation, SLA violations, and other anomalies so your team can react quickly.
+- JWT-based authentication with separate administrator and student strategies.
+- Argon2 hashing.
+- Request validation using NestJS `ValidationPipe`.
+- Rejection of unexpected request properties.
+- Parameterized SQL queries.
+- Database transactions for critical operations.
+- Election lifecycle restrictions.
+- Voter eligibility checks before ballot submission.
+- Duplicate-voting prevention.
+- Administrative audit logging.
 
-This project is already instrumented. To connect it, run this and approve the code it prints at [observe.nestjs.com/link](https://observe.nestjs.com/link) - signing up for free if you have no account:
+Additional security review, operational monitoring, and deployment hardening are required before using the system for an actual institutional election.
 
-```bash
-$ npx @nestjs/observe link
-```
+---
 
-It writes the app key and secret into `.env` and makes every `nest start` script (`start`, `start:dev`, `start:debug`) load it. In production, set `OBSERVE_APP_KEY` and `OBSERVE_APP_SECRET` in the environment instead.
+## Current Development Status
 
-Or do it by hand: create an application and an API key at [observe.nestjs.com](https://observe.nestjs.com), and set the pair as `OBSERVE_APP_KEY` and `OBSERVE_APP_SECRET` in the environment the app runs in.
+The backend's core modules have been implemented, including authentication, student registration, election administration, candidate management, voter enrollment, voting, results, dashboards, and audit logging.
 
-The free plan needs no payment details and covers 300,000 events a month. You can also browse the [live demo](https://www.observe-demo.nestjs.com/dashboard) first - the whole dashboard over a busy service's data, with nothing to install.
+The next development phase focuses on:
 
-## Resources
+- Frontend implementation.
+- Integration of the frontend with the backend API.
+- End-to-end testing.
+- Deployment and integration verification.
+- Additional security and production-readiness improvements.
 
-Check out a few resources that may come in handy when working with NestJS:
+---
 
-- Visit the [NestJS Documentation](https://docs.nestjs.com) to learn more about the framework.
-- For questions and support, please visit our [Discord channel](https://discord.gg/G7Qnnhy).
-- To dive deeper and get more hands-on experience, check out our official video [courses](https://courses.nestjs.com/).
-- Deploy your application to AWS with the help of [NestJS Mau](https://mau.nestjs.com) in just a few clicks.
-- Auto-instrument your application with [NestJS Observe](https://observe.nestjs.com). Distributed tracing, metrics, and logging made easy. Error tracking and performance monitoring for your NestJS applications.
-- Visualize your application graph and interact with the NestJS application in real-time using [NestJS Devtools](https://devtools.nestjs.com).
-- Need help with your project (part-time to full-time)? Check out our official [enterprise support](https://enterprise.nestjs.com).
-- To stay in the loop and get updates, follow us on [X](https://x.com/nestframework) and [LinkedIn](https://linkedin.com/company/nestjs).
-- Looking for a job, or have a job to offer? Check out our official [Jobs board](https://jobs.nestjs.com).
+## Contributing
 
-## Support
+Contributions, suggestions, and bug reports are welcome.
 
-Nest is an MIT-licensed open source project. It can grow thanks to the sponsors and support by the amazing backers. If you'd like to join them, please [read more here](https://docs.nestjs.com/support).
+For significant changes, create a feature branch and submit a pull request for review.
 
-## Stay in touch
-
-- Author - [Kamil Myśliwiec](https://twitter.com/kammysliwiec)
-- Website - [https://nestjs.com](https://nestjs.com/)
-- Twitter - [@nestframework](https://twitter.com/nestframework)
+---
 
 ## License
 
-Nest is [MIT licensed](https://github.com/nestjs/nest/blob/master/LICENSE).
+This project is currently developed for the University of Lagos Association of Dental Students (ULADS).
+
+License details will be added when the project's licensing terms are established.
