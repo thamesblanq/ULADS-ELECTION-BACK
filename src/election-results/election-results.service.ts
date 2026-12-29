@@ -6,13 +6,13 @@ import {
 
 import { DatabaseService } from '../database/database.service';
 
-interface ElectionRecord {
+export interface ElectionRecord {
   id: string;
   title: string;
   status: string;
 }
 
-interface PositionResult {
+export interface PositionResult {
   position_id: string;
   position_title: string;
   candidate_id: string | null;
@@ -23,14 +23,14 @@ interface PositionResult {
   percentage: number;
 }
 
-interface TurnoutStatistics {
+export interface TurnoutStatistics {
   total_voters: string;
   total_voted: string;
   turnout_percentage: string;
   total_ballots: string;
 }
 
-interface CandidateResult {
+export interface CandidateResult {
   candidateId: string;
   candidateName: string;
   academicLevel: string | null;
@@ -39,7 +39,7 @@ interface CandidateResult {
   percentage: number;
 }
 
-interface PositionSummary {
+export interface PositionSummary {
   positionId: string;
   positionTitle: string;
   totalVotes: number;
