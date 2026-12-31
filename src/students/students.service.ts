@@ -2,13 +2,20 @@ import {
   BadRequestException,
   ConflictException,
   Injectable,
+  UnauthorizedException,
 } from '@nestjs/common';
+
+import { createHash } from 'crypto';
 
 import { DatabaseService } from '../database/database.service';
 import { AuditLogsService } from '../audit-logs/audit-logs.service';
 import { StudentRegistrationDto } from './dto/student-registration.dto';
 
-interface OfficialStudentRecord {
+interface RegistrationOtpRecord {
+  id: string;
+}
+
+interface ExistingStudentRecord {
   id: string;
   registration_status: string;
 }
@@ -42,63 +49,149 @@ export class StudentsService {
 
   // STUDENT REGISTRATION
 
-  async register(dto: StudentRegistrationDto) {
+  async register(dto: StudentRegistrationDto, verificationToken: string) {
     const matricNumber = dto.matricNumber.trim().toUpperCase();
     const fullName = dto.fullName.trim();
     const email = dto.email.trim().toLowerCase();
     const academicClass = dto.academicClass.trim();
 
+    if (!verificationToken?.trim()) {
+      throw new UnauthorizedException(
+        'Email verification is required before registration.',
+      );
+    }
+
+    if (!matricNumber || !fullName || !email || !academicClass) {
+      throw new BadRequestException('All registration fields are required.');
+    }
+
+    const verificationTokenHash = createHash('sha256')
+      .update(verificationToken.trim())
+      .digest('hex');
+
     return this.databaseService.transaction(async (client) => {
-      const result = await client.query<OfficialStudentRecord>(
+      // Find and lock the verified OTP record.
+      // It must match both the matriculation number and email.
+      const verificationResult = await client.query<RegistrationOtpRecord>(
+        `SELECT id
+           FROM student_registration_otps
+           WHERE UPPER(BTRIM(matric_number)) = $1
+             AND LOWER(BTRIM(email)) = $2
+             AND verification_token_hash = $3
+             AND verified_at IS NOT NULL
+             AND verification_token_expires_at > NOW()
+             AND consumed_at IS NULL
+           ORDER BY created_at DESC
+           LIMIT 1
+           FOR UPDATE`,
+        [matricNumber, email, verificationTokenHash],
+      );
+
+      const verificationRecord = verificationResult.rows[0];
+
+      if (!verificationRecord) {
+        throw new UnauthorizedException(
+          'Your email verification has expired or is invalid. Please verify your email again.',
+        );
+      }
+
+      // Consume the verification credential.
+      const consumedResult = await client.query<{ id: string }>(
+        `UPDATE student_registration_otps
+         SET consumed_at = NOW()
+         WHERE id = $1
+           AND consumed_at IS NULL
+           AND verification_token_expires_at > NOW()
+         RETURNING id`,
+        [verificationRecord.id],
+      );
+
+      if (consumedResult.rowCount !== 1) {
+        throw new UnauthorizedException(
+          'This email verification has already been used or has expired.',
+        );
+      }
+
+      // Check whether this matriculation number already exists.
+      const existingResult = await client.query<ExistingStudentRecord>(
         `SELECT id, registration_status
          FROM students
          WHERE UPPER(BTRIM(matric_number)) = $1
-           AND LOWER(BTRIM(full_name)) = LOWER($2)
-           AND LOWER(BTRIM(email)) = LOWER($3)
          LIMIT 1
          FOR UPDATE`,
-        [matricNumber, fullName, email],
+        [matricNumber],
       );
 
-      const officialStudent = result.rows[0];
+      const existingStudent = existingResult.rows[0];
 
-      if (!officialStudent) {
-        throw new BadRequestException(
-          'Your details could not be verified. Please check your information or contact the administrator.',
+      let student: RegisteredStudent | undefined;
+
+      if (existingStudent) {
+        // An approved or pending application cannot be submitted again.
+        if (
+          existingStudent.registration_status === 'approved' ||
+          existingStudent.registration_status === 'pending'
+        ) {
+          throw new ConflictException(
+            'A registration application already exists for this matriculation number.',
+          );
+        }
+
+        // Allow rejected applicants and old unregistered records
+        // to submit or resubmit their applications.
+        const updateResult = await client.query<RegisteredStudent>(
+          `UPDATE students
+           SET full_name = $2,
+               email = $3,
+               academic_class = $4,
+               registration_status = 'pending',
+               registration_submitted_at = NOW(),
+               registration_reviewed_at = NULL,
+               registration_reviewed_by = NULL,
+               rejection_reason = NULL,
+               updated_at = NOW()
+           WHERE id = $1
+           RETURNING
+             id,
+             full_name,
+             matric_number,
+             email,
+             academic_class,
+             registration_status,
+             registration_submitted_at`,
+          [existingStudent.id, fullName, email, academicClass],
         );
-      }
 
-      if (officialStudent.registration_status !== 'not_registered') {
-        throw new ConflictException(
-          'A registration request already exists for this student.',
+        student = updateResult.rows[0];
+      } else {
+        // No existing record: create a new student application.
+        const insertResult = await client.query<RegisteredStudent>(
+          `INSERT INTO students (
+             matric_number,
+             email,
+             full_name,
+             academic_class,
+             registration_status,
+             registration_submitted_at
+           )
+           VALUES ($1, $2, $3, $4, 'pending', NOW())
+           RETURNING
+             id,
+             full_name,
+             matric_number,
+             email,
+             academic_class,
+             registration_status,
+             registration_submitted_at`,
+          [matricNumber, email, fullName, academicClass],
         );
+
+        student = insertResult.rows[0];
       }
-
-      const updateResult = await client.query<RegisteredStudent>(
-        `UPDATE students
-         SET registration_status = 'pending',
-             registration_submitted_at = NOW(),
-             registration_reviewed_at = NULL,
-             registration_reviewed_by = NULL,
-             rejection_reason = NULL
-         WHERE id = $1
-           AND registration_status = 'not_registered'
-         RETURNING
-           id,
-           full_name,
-           matric_number,
-           email,
-           academic_class,
-           registration_status,
-           registration_submitted_at`,
-        [officialStudent.id],
-      );
-
-      const student = updateResult.rows[0];
 
       if (!student) {
         throw new ConflictException(
-          'A registration request already exists for this student.',
+          'Unable to submit your registration. Please try again.',
         );
       }
 
@@ -106,7 +199,11 @@ export class StudentsService {
         message:
           'Registration submitted successfully. Awaiting admin approval.',
         registration: {
+          id: student.id,
+          fullName: student.full_name,
           matricNumber: student.matric_number,
+          email: student.email,
+          academicClass: student.academic_class,
           status: student.registration_status,
           submittedAt: student.registration_submitted_at,
         },

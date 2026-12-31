@@ -2,11 +2,13 @@ import {
   Body,
   Controller,
   Get,
+  Headers,
   Param,
   ParseUUIDPipe,
   Patch,
   Post,
   Req,
+  UnauthorizedException,
   UseGuards,
 } from '@nestjs/common';
 
@@ -32,14 +34,24 @@ type AdminRequest = Request & {
 export class StudentsController {
   constructor(private readonly studentsService: StudentsService) {}
 
-  // Public student registration
+  // STUDENT: SUBMIT REGISTRATION
   @Post('register')
-  @ApiOperation({ summary: 'Submit student registration' })
-  register(@Body() dto: StudentRegistrationDto) {
-    return this.studentsService.register(dto);
+  @ApiOperation({ summary: 'Submit verified student registration' })
+  register(
+    @Body() dto: StudentRegistrationDto,
+    @Headers('x-registration-verification-token')
+    verificationToken: string | undefined,
+  ) {
+    if (!verificationToken) {
+      throw new UnauthorizedException(
+        'Email verification is required before submitting registration.',
+      );
+    }
+
+    return this.studentsService.register(dto, verificationToken);
   }
 
-  // Admin: pending registrations
+  // ADMIN: VIEW PENDING REGISTRATIONS
   @Get('admin/registrations/pending')
   @UseGuards(AdminJwtGuard)
   @ApiBearerAuth()
@@ -48,7 +60,7 @@ export class StudentsController {
     return this.studentsService.getPendingRegistrations();
   }
 
-  // Admin: registration statistics
+  // ADMIN: REGISTRATION STATISTICS
   @Get('admin/registrations/statistics')
   @UseGuards(AdminJwtGuard)
   @ApiBearerAuth()
@@ -57,7 +69,7 @@ export class StudentsController {
     return this.studentsService.getRegistrationStatistics();
   }
 
-  // Admin: approve student
+  // ADMIN: APPROVE STUDENT
   @Patch('admin/:studentId/approve')
   @UseGuards(AdminJwtGuard)
   @ApiBearerAuth()
@@ -69,7 +81,7 @@ export class StudentsController {
     return this.studentsService.approveRegistration(studentId, request.user.id);
   }
 
-  // Admin: reject student
+  // ADMIN: REJECT STUDENT
   @Patch('admin/:studentId/reject')
   @UseGuards(AdminJwtGuard)
   @ApiBearerAuth()

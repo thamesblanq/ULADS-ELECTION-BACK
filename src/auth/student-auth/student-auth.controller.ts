@@ -40,7 +40,7 @@ export class StudentAuthController {
     );
   }
 
-  // NEW STUDENT REGISTRATION OTP
+  // NEW STUDENT REGISTRATION VERIFICATION
 
   @Post('registration/request-otp')
   @ApiOperation({ summary: 'Request student registration OTP' })
