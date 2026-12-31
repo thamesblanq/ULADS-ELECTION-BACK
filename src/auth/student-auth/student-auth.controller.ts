@@ -22,6 +22,8 @@ type StudentRequest = Request & {
 export class StudentAuthController {
   constructor(private readonly studentAuthService: StudentAuthService) {}
 
+  // EXISTING STUDENT LOGIN
+
   @Post('request-otp')
   @ApiOperation({ summary: 'Request student login OTP' })
   requestOtp(@Body() dto: StudentRequestOtpDto) {
@@ -37,6 +39,29 @@ export class StudentAuthController {
       dto.otp,
     );
   }
+
+  // NEW STUDENT REGISTRATION OTP
+
+  @Post('registration/request-otp')
+  @ApiOperation({ summary: 'Request student registration OTP' })
+  requestRegistrationOtp(@Body() dto: StudentRequestOtpDto) {
+    return this.studentAuthService.requestRegistrationOtp(
+      dto.matricNumber,
+      dto.email,
+    );
+  }
+
+  @Post('registration/verify-otp')
+  @ApiOperation({ summary: 'Verify student registration OTP' })
+  verifyRegistrationOtp(@Body() dto: StudentVerifyOtpDto) {
+    return this.studentAuthService.verifyRegistrationOtp(
+      dto.matricNumber,
+      dto.email,
+      dto.otp,
+    );
+  }
+
+  // EXISTING STUDENT PROFILE
 
   @Get('me')
   @UseGuards(StudentJwtGuard)
