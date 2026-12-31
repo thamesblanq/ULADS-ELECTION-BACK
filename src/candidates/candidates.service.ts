@@ -304,6 +304,24 @@ export class CandidatesService {
     });
   }
 
+  async getApprovedCandidatesByPosition(
+    positionId: string,
+  ): Promise<Candidate[]> {
+    const result = await this.databaseService.query<Candidate>(
+      `SELECT c.*
+     FROM candidates c
+     JOIN election_positions ep ON ep.id = c.position_id
+     JOIN elections e ON e.id = ep.election_id
+     WHERE c.position_id = $1
+       AND c.status = 'approved'
+       AND e.status IN ('scheduled', 'active', 'closed')
+     ORDER BY c.created_at ASC`,
+      [positionId],
+    );
+
+    return result.rows;
+  }
+
   // REJECT CANDIDATE
 
   async rejectCandidate(
