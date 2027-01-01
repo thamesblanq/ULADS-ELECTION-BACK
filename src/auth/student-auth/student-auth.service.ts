@@ -2,6 +2,7 @@ import {
   Injectable,
   UnauthorizedException,
   InternalServerErrorException,
+  Logger,
 } from '@nestjs/common';
 
 import { ConfigService } from '@nestjs/config';
@@ -34,6 +35,7 @@ interface RegistrationOtpRecord {
 
 @Injectable()
 export class StudentAuthService {
+  private readonly logger = new Logger(StudentAuthService.name);
   private readonly resend: Resend;
   private readonly emailFrom: string;
 
@@ -51,6 +53,18 @@ export class StudentAuthService {
 
     this.resend = new Resend(apiKey);
     this.emailFrom = emailFrom;
+  }
+
+  private logEmailError(context: string, error: unknown): void {
+    if (error instanceof Error) {
+      this.logger.error(
+        `${context}: ${error.name}: ${error.message}`,
+        error.stack,
+      );
+      return;
+    }
+
+    this.logger.error(`${context}: ${JSON.stringify(error)}`);
   }
 
   // EXISTING STUDENT LOGIN OTP
@@ -114,13 +128,20 @@ export class StudentAuthService {
       });
 
       if (error) {
-        throw new Error('Email delivery failed');
+        this.logEmailError('Student login email delivery failed', error);
+        throw new Error('Resend rejected the login email request');
       }
-    } catch {
-      await this.databaseService.query(
-        `DELETE FROM student_login_otps WHERE id = $1`,
-        [otpRecordId],
-      );
+    } catch (error) {
+      this.logEmailError('Student login OTP email operation failed', error);
+
+      try {
+        await this.databaseService.query(
+          `DELETE FROM student_login_otps WHERE id = $1`,
+          [otpRecordId],
+        );
+      } catch (cleanupError) {
+        this.logEmailError('Student login OTP cleanup failed', cleanupError);
+      }
 
       throw new InternalServerErrorException(
         'Unable to send verification code. Please try again.',
@@ -226,16 +247,23 @@ export class StudentAuthService {
     const normalizedMatric = matricNumber.trim().toUpperCase();
     const normalizedEmail = email.trim().toLowerCase();
 
+    this.logger.log(
+      `Registration OTP requested for matric number ${normalizedMatric}`,
+    );
+
     const otp = randomInt(100000, 1000000).toString();
     const otpHash = await argon2.hash(otp);
 
-    // Invalidate previous registration verification attempts for these details.
+    this.logger.log('Registration OTP hash generated successfully');
+
     await this.databaseService.query(
       `DELETE FROM student_registration_otps
        WHERE UPPER(BTRIM(matric_number)) = $1
        AND LOWER(BTRIM(email)) = $2`,
       [normalizedMatric, normalizedEmail],
     );
+
+    this.logger.log('Previous registration OTP records cleared');
 
     const inserted = await this.databaseService.query<{ id: string }>(
       `INSERT INTO student_registration_otps
@@ -247,8 +275,16 @@ export class StudentAuthService {
 
     const otpRecordId = inserted.rows[0].id;
 
+    this.logger.log(
+      `Registration OTP record created successfully: ${otpRecordId}`,
+    );
+
     try {
-      const { error } = await this.resend.emails.send({
+      this.logger.log(
+        `Sending registration verification email from ${this.emailFrom}`,
+      );
+
+      const { data, error } = await this.resend.emails.send({
         from: this.emailFrom,
         to: normalizedEmail,
         subject: 'Verify Your ULADS Student Registration',
@@ -264,13 +300,33 @@ export class StudentAuthService {
       });
 
       if (error) {
-        throw new Error('Email delivery failed');
+        this.logEmailError(
+          'Resend returned an error for registration email',
+          error,
+        );
+
+        throw new Error('Resend rejected the registration email request');
       }
-    } catch {
-      await this.databaseService.query(
-        `DELETE FROM student_registration_otps WHERE id = $1`,
-        [otpRecordId],
+
+      this.logger.log(
+        `Registration verification email accepted by Resend. Email ID: ${data?.id ?? 'not returned'}`,
       );
+    } catch (error) {
+      this.logEmailError('Registration OTP email operation failed', error);
+
+      try {
+        await this.databaseService.query(
+          `DELETE FROM student_registration_otps WHERE id = $1`,
+          [otpRecordId],
+        );
+
+        this.logger.log('Failed registration OTP record cleaned up');
+      } catch (cleanupError) {
+        this.logEmailError(
+          'Failed to clean up registration OTP record',
+          cleanupError,
+        );
+      }
 
       throw new InternalServerErrorException(
         'Unable to send verification code. Please try again.',
@@ -292,13 +348,13 @@ export class StudentAuthService {
 
     const result = await this.databaseService.query<RegistrationOtpRecord>(
       `SELECT id, otp_hash, attempts
-         FROM student_registration_otps
-         WHERE UPPER(BTRIM(matric_number)) = $1
-         AND LOWER(BTRIM(email)) = $2
-         AND verified_at IS NULL
-         AND expires_at > NOW()
-         ORDER BY created_at DESC
-         LIMIT 1`,
+       FROM student_registration_otps
+       WHERE UPPER(BTRIM(matric_number)) = $1
+       AND LOWER(BTRIM(email)) = $2
+       AND verified_at IS NULL
+       AND expires_at > NOW()
+       ORDER BY created_at DESC
+       LIMIT 1`,
       [normalizedMatric, normalizedEmail],
     );
 
@@ -325,10 +381,8 @@ export class StudentAuthService {
       throw new UnauthorizedException('Incorrect verification code');
     }
 
-    // Generate an opaque credential for the final registration request.
     const verificationToken = randomBytes(32).toString('hex');
 
-    // Store only its SHA-256 hash in the database.
     const verificationTokenHash = createHash('sha256')
       .update(verificationToken)
       .digest('hex');
