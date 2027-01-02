@@ -2,10 +2,12 @@ import {
   BadRequestException,
   ConflictException,
   Injectable,
+  Logger,
   UnauthorizedException,
 } from '@nestjs/common';
 
 import { createHash } from 'crypto';
+import nodemailer from 'nodemailer';
 
 import { DatabaseService } from '../database/database.service';
 import { AuditLogsService } from '../audit-logs/audit-logs.service';
@@ -42,10 +44,218 @@ export interface StudentRegistration {
 
 @Injectable()
 export class StudentsService {
+  private readonly logger = new Logger(StudentsService.name);
+
   constructor(
     private readonly databaseService: DatabaseService,
     private readonly auditLogsService: AuditLogsService,
   ) {}
+
+  // EMAIL NOTIFICATIONS
+
+  private escapeHtml(value: string): string {
+    return value
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#039;');
+  }
+
+  private async sendRegistrationDecisionEmail(
+    student: RegisteredStudent,
+    decision: 'approved' | 'rejected',
+    reason?: string,
+  ): Promise<void> {
+    try {
+      const emailProvider = (
+        process.env.EMAIL_PROVIDER ?? 'resend'
+      ).toLowerCase();
+
+      if (emailProvider !== 'gmail') {
+        this.logger.warn(
+          `Registration notification not sent: unsupported email provider "${emailProvider}".`,
+        );
+        return;
+      }
+
+      const smtpUser = process.env.SMTP_USER;
+      const smtpPass = process.env.SMTP_PASS;
+      const emailFrom = process.env.EMAIL_FROM ?? smtpUser;
+
+      if (!smtpUser || !smtpPass || !emailFrom) {
+        this.logger.error(
+          'Registration notification not sent: Gmail SMTP configuration is incomplete.',
+        );
+        return;
+      }
+
+      const port = Number(process.env.SMTP_PORT ?? 465);
+
+      const transporter = nodemailer.createTransport({
+        host: process.env.SMTP_HOST ?? 'smtp.gmail.com',
+        port,
+        secure: port === 465,
+        auth: {
+          user: smtpUser,
+          pass: smtpPass,
+        },
+      });
+
+      const fullName = student.full_name || 'Student';
+      const safeName = this.escapeHtml(fullName);
+      const safeMatricNumber = this.escapeHtml(student.matric_number);
+      const safeClass = this.escapeHtml(student.academic_class);
+
+      let subject: string;
+      let html: string;
+      let text: string;
+
+      if (decision === 'approved') {
+        subject = 'ULADS Elections - Registration Approved';
+
+        html = `
+          <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; color: #1f2937; line-height: 1.6;">
+            <div style="background-color: #172554; padding: 24px; text-align: center;">
+              <h2 style="color: #ffffff; margin: 0;">ULADS Elections</h2>
+            </div>
+
+            <div style="padding: 28px 24px;">
+              <h2 style="color: #15803d;">Registration Approved</h2>
+
+              <p>Hello ${safeName},</p>
+
+              <p>
+                Your student registration for the ULADS Elections platform
+                has been reviewed and approved.
+              </p>
+
+              <div style="background-color: #f3f4f6; padding: 16px; border-radius: 8px;">
+                <p><strong>Matriculation Number:</strong> ${safeMatricNumber}</p>
+                <p><strong>Academic Class:</strong> ${safeClass}</p>
+                <p><strong>Status:</strong> Approved</p>
+              </div>
+
+              <p>
+                You can now access the student portal using your registered
+                matriculation number and email address.
+              </p>
+
+              <p>
+                Thank you for registering.
+              </p>
+
+              <p style="margin-top: 28px;">
+                Regards,<br />
+                <strong>ULADS Elections Team</strong>
+              </p>
+            </div>
+          </div>
+        `;
+
+        text = `
+Hello ${fullName},
+
+Your student registration for the ULADS Elections platform has been approved.
+
+Matriculation Number: ${student.matric_number}
+Academic Class: ${student.academic_class}
+Status: Approved
+
+You can now access the student portal using your registered matriculation number and email address.
+
+Regards,
+ULADS Elections Team
+        `.trim();
+      } else {
+        const rejectionReason =
+          reason?.trim() || 'No specific reason was provided.';
+        const safeReason = this.escapeHtml(rejectionReason);
+
+        subject = 'ULADS Elections - Registration Update';
+
+        html = `
+          <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; color: #1f2937; line-height: 1.6;">
+            <div style="background-color: #172554; padding: 24px; text-align: center;">
+              <h2 style="color: #ffffff; margin: 0;">ULADS Elections</h2>
+            </div>
+
+            <div style="padding: 28px 24px;">
+              <h2 style="color: #b91c1c;">Registration Not Approved</h2>
+
+              <p>Hello ${safeName},</p>
+
+              <p>
+                Your student registration application for the ULADS Elections
+                platform has been reviewed. Unfortunately, it was not approved.
+              </p>
+
+              <div style="background-color: #f3f4f6; padding: 16px; border-radius: 8px;">
+                <p><strong>Matriculation Number:</strong> ${safeMatricNumber}</p>
+                <p><strong>Academic Class:</strong> ${safeClass}</p>
+                <p><strong>Status:</strong> Rejected</p>
+              </div>
+
+              <h3>Reason for rejection</h3>
+
+              <div style="background-color: #fef2f2; padding: 16px; border-left: 4px solid #b91c1c; border-radius: 4px;">
+                ${safeReason}
+              </div>
+
+              <p>
+                If you need to correct your application, you may submit
+                another registration application through the student portal.
+                Please ensure the information provided is accurate.
+              </p>
+
+              <p style="margin-top: 28px;">
+                Regards,<br />
+                <strong>ULADS Elections Team</strong>
+              </p>
+            </div>
+          </div>
+        `;
+
+        text = `
+Hello ${fullName},
+
+Your student registration application for the ULADS Elections platform was reviewed but was not approved.
+
+Matriculation Number: ${student.matric_number}
+Academic Class: ${student.academic_class}
+Status: Rejected
+
+Reason for rejection:
+${rejectionReason}
+
+If you need to correct your application, you may submit another registration application through the student portal. Please ensure the information provided is accurate.
+
+Regards,
+ULADS Elections Team
+        `.trim();
+      }
+
+      const result = await transporter.sendMail({
+        from: emailFrom,
+        to: student.email,
+        subject,
+        text,
+        html,
+      });
+
+      this.logger.log(
+        `Registration ${decision} email accepted by SMTP for ${student.matric_number}. Message ID: ${result.messageId}`,
+      );
+    } catch (error: unknown) {
+      const message = error instanceof Error ? error.message : String(error);
+
+      this.logger.error(
+        `Failed to send registration ${decision} email to ${student.email}: ${message}`,
+      );
+
+      // Email failure must not undo an admin's registration decision.
+    }
+  }
 
   // STUDENT REGISTRATION
 
@@ -70,8 +280,6 @@ export class StudentsService {
       .digest('hex');
 
     return this.databaseService.transaction(async (client) => {
-      // Find and lock the verified OTP record.
-      // It must match both the matriculation number and email.
       const verificationResult = await client.query<RegistrationOtpRecord>(
         `SELECT id
            FROM student_registration_otps
@@ -95,7 +303,6 @@ export class StudentsService {
         );
       }
 
-      // Consume the verification credential.
       const consumedResult = await client.query<{ id: string }>(
         `UPDATE student_registration_otps
          SET consumed_at = NOW()
@@ -112,7 +319,6 @@ export class StudentsService {
         );
       }
 
-      // Check whether this matriculation number already exists.
       const existingResult = await client.query<ExistingStudentRecord>(
         `SELECT id, registration_status
          FROM students
@@ -127,7 +333,6 @@ export class StudentsService {
       let student: RegisteredStudent | undefined;
 
       if (existingStudent) {
-        // An approved or pending application cannot be submitted again.
         if (
           existingStudent.registration_status === 'approved' ||
           existingStudent.registration_status === 'pending'
@@ -137,8 +342,6 @@ export class StudentsService {
           );
         }
 
-        // Allow rejected applicants and old unregistered records
-        // to submit or resubmit their applications.
         const updateResult = await client.query<RegisteredStudent>(
           `UPDATE students
            SET full_name = $2,
@@ -164,7 +367,6 @@ export class StudentsService {
 
         student = updateResult.rows[0];
       } else {
-        // No existing record: create a new student application.
         const insertResult = await client.query<RegisteredStudent>(
           `INSERT INTO students (
              matric_number,
@@ -237,7 +439,7 @@ export class StudentsService {
   // ADMIN: APPROVE REGISTRATION
 
   async approveRegistration(studentId: string, adminId: string) {
-    return this.databaseService.transaction(async (client) => {
+    const response = await this.databaseService.transaction(async (client) => {
       const existingResult = await client.query<RegisteredStudent>(
         `SELECT
            id,
@@ -302,12 +504,19 @@ export class StudentsService {
         student,
       };
     });
+
+    // Send the email only after the database transaction commits.
+    await this.sendRegistrationDecisionEmail(response.student, 'approved');
+
+    return response;
   }
 
   // ADMIN: REJECT REGISTRATION
 
   async rejectRegistration(studentId: string, adminId: string, reason: string) {
-    return this.databaseService.transaction(async (client) => {
+    const rejectionReason = reason.trim();
+
+    const response = await this.databaseService.transaction(async (client) => {
       const existingResult = await client.query<RegisteredStudent>(
         `SELECT
            id,
@@ -349,7 +558,7 @@ export class StudentsService {
            academic_class,
            registration_status,
            registration_submitted_at`,
-        [studentId, adminId, reason.trim()],
+        [studentId, adminId, rejectionReason],
       );
 
       const student = result.rows[0];
@@ -363,16 +572,25 @@ export class StudentsService {
         metadata: {
           previousStatus: existingStudent.registration_status,
           newStatus: student.registration_status,
-          reason: reason.trim(),
+          reason: rejectionReason,
         },
       });
 
       return {
         message: 'Student registration rejected.',
         student,
-        reason: reason.trim(),
+        reason: rejectionReason,
       };
     });
+
+    // Send the email only after the database transaction commits.
+    await this.sendRegistrationDecisionEmail(
+      response.student,
+      'rejected',
+      rejectionReason,
+    );
+
+    return response;
   }
 
   // ADMIN: REGISTRATION STATISTICS

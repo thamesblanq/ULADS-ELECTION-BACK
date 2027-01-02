@@ -8,6 +8,7 @@ import {
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 import { Resend } from 'resend';
+import * as nodemailer from 'nodemailer';
 import * as argon2 from 'argon2';
 import { randomInt, randomBytes, createHash } from 'crypto';
 
@@ -33,26 +34,88 @@ interface RegistrationOtpRecord {
   attempts: number;
 }
 
+type EmailProvider = 'gmail' | 'resend';
+
 @Injectable()
 export class StudentAuthService {
   private readonly logger = new Logger(StudentAuthService.name);
-  private readonly resend: Resend;
+
+  private readonly emailProvider: EmailProvider;
   private readonly emailFrom: string;
+
+  private readonly resend: Resend | null;
+  private readonly smtpTransporter: nodemailer.Transporter | null;
 
   constructor(
     private readonly databaseService: DatabaseService,
     private readonly jwtService: JwtService,
     private readonly configService: ConfigService,
   ) {
-    const apiKey = this.configService.get<string>('RESEND_API_KEY');
-    const emailFrom = this.configService.get<string>('EMAIL_FROM');
+    const provider = (
+      this.configService.get<string>('EMAIL_PROVIDER') ?? 'resend'
+    )
+      .trim()
+      .toLowerCase();
 
-    if (!apiKey || !emailFrom) {
-      throw new Error('Resend email configuration is missing');
+    if (provider !== 'gmail' && provider !== 'resend') {
+      throw new Error(
+        `Unsupported EMAIL_PROVIDER: ${provider}. Use gmail or resend.`,
+      );
     }
 
-    this.resend = new Resend(apiKey);
-    this.emailFrom = emailFrom;
+    this.emailProvider = provider;
+    this.emailFrom = this.configService.get<string>('EMAIL_FROM') ?? '';
+
+    if (!this.emailFrom) {
+      throw new Error('EMAIL_FROM configuration is missing');
+    }
+
+    if (this.emailProvider === 'gmail') {
+      const smtpHost = this.configService.get<string>('SMTP_HOST') ?? '';
+
+      const smtpPort = Number(
+        this.configService.get<string>('SMTP_PORT') ?? '465',
+      );
+
+      const smtpUser = this.configService.get<string>('SMTP_USER') ?? '';
+
+      const smtpPass = this.configService.get<string>('SMTP_PASS') ?? '';
+
+      if (!smtpHost || !smtpUser || !smtpPass) {
+        throw new Error(
+          'Gmail SMTP configuration is incomplete. Check SMTP_HOST, SMTP_USER and SMTP_PASS.',
+        );
+      }
+
+      if (!Number.isInteger(smtpPort) || smtpPort <= 0) {
+        throw new Error('SMTP_PORT configuration is invalid');
+      }
+
+      this.smtpTransporter = nodemailer.createTransport({
+        host: smtpHost,
+        port: smtpPort,
+        secure: smtpPort === 465,
+        auth: {
+          user: smtpUser,
+          pass: smtpPass,
+        },
+      });
+
+      this.resend = null;
+
+      this.logger.log('Email provider configured: Gmail SMTP');
+    } else {
+      const apiKey = this.configService.get<string>('RESEND_API_KEY') ?? '';
+
+      if (!apiKey) {
+        throw new Error('RESEND_API_KEY configuration is missing');
+      }
+
+      this.resend = new Resend(apiKey);
+      this.smtpTransporter = null;
+
+      this.logger.log('Email provider configured: Resend');
+    }
   }
 
   private logEmailError(context: string, error: unknown): void {
@@ -65,6 +128,51 @@ export class StudentAuthService {
     }
 
     this.logger.error(`${context}: ${JSON.stringify(error)}`);
+  }
+
+  private async sendEmail(
+    to: string,
+    subject: string,
+    html: string,
+  ): Promise<void> {
+    if (this.emailProvider === 'gmail') {
+      if (!this.smtpTransporter) {
+        throw new Error('Gmail SMTP transporter is not configured');
+      }
+
+      const result = await this.smtpTransporter.sendMail({
+        from: this.emailFrom,
+        to,
+        subject,
+        html,
+      });
+
+      this.logger.log(
+        `Email accepted by Gmail SMTP. Message ID: ${result.messageId}`,
+      );
+
+      return;
+    }
+
+    if (!this.resend) {
+      throw new Error('Resend email provider is not configured');
+    }
+
+    const { data, error } = await this.resend.emails.send({
+      from: this.emailFrom,
+      to,
+      subject,
+      html,
+    });
+
+    if (error) {
+      this.logEmailError('Resend email delivery failed', error);
+      throw new Error('Resend rejected the email request');
+    }
+
+    this.logger.log(
+      `Email accepted by Resend. Email ID: ${data?.id ?? 'not returned'}`,
+    );
   }
 
   // EXISTING STUDENT LOGIN OTP
@@ -111,26 +219,22 @@ export class StudentAuthService {
     const otpRecordId = inserted.rows[0].id;
 
     try {
-      const { error } = await this.resend.emails.send({
-        from: this.emailFrom,
-        to: student.email,
-        subject: 'Your ULADS Election Portal Verification Code',
-        html: `
+      const safeName = this.escapeHtml(student.full_name);
+
+      await this.sendEmail(
+        student.email,
+        'Your ULADS Election Portal Verification Code',
+        `
           <div style="font-family: Arial, sans-serif;">
             <h2>ULADS Election Portal</h2>
-            <p>Hello ${this.escapeHtml(student.full_name)},</p>
+            <p>Hello ${safeName},</p>
             <p>Your login verification code is:</p>
             <h1 style="letter-spacing: 8px;">${otp}</h1>
             <p>This code expires in 5 minutes.</p>
             <p>If you did not request this code, please ignore this email.</p>
           </div>
         `,
-      });
-
-      if (error) {
-        this.logEmailError('Student login email delivery failed', error);
-        throw new Error('Resend rejected the login email request');
-      }
+      );
     } catch (error) {
       this.logEmailError('Student login OTP email operation failed', error);
 
@@ -281,14 +385,13 @@ export class StudentAuthService {
 
     try {
       this.logger.log(
-        `Sending registration verification email from ${this.emailFrom}`,
+        `Sending registration verification email from ${this.emailFrom} using ${this.emailProvider}`,
       );
 
-      const { data, error } = await this.resend.emails.send({
-        from: this.emailFrom,
-        to: normalizedEmail,
-        subject: 'Verify Your ULADS Student Registration',
-        html: `
+      await this.sendEmail(
+        normalizedEmail,
+        'Verify Your ULADS Student Registration',
+        `
           <div style="font-family: Arial, sans-serif;">
             <h2>ULADS Election Portal</h2>
             <p>Your student registration verification code is:</p>
@@ -297,20 +400,9 @@ export class StudentAuthService {
             <p>If you did not request this code, please ignore this email.</p>
           </div>
         `,
-      });
-
-      if (error) {
-        this.logEmailError(
-          'Resend returned an error for registration email',
-          error,
-        );
-
-        throw new Error('Resend rejected the registration email request');
-      }
-
-      this.logger.log(
-        `Registration verification email accepted by Resend. Email ID: ${data?.id ?? 'not returned'}`,
       );
+
+      this.logger.log('Registration verification email sent successfully');
     } catch (error) {
       this.logEmailError('Registration OTP email operation failed', error);
 
