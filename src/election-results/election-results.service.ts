@@ -74,9 +74,11 @@ export class ElectionResultsService {
         throw new NotFoundException('Election not found');
       }
 
-      if (election.status !== 'closed') {
+      // Results are available during voting and after voting closes.
+      // Draft and scheduled elections cannot have results yet.
+      if (!['active', 'closed'].includes(election.status)) {
         throw new BadRequestException(
-          'Election results are only available after the election has closed',
+          'Election results are only available while an election is active or after it has closed',
         );
       }
 
@@ -241,6 +243,8 @@ export class ElectionResultsService {
           continue;
         }
 
+        // These are current leaders during an active election.
+        // They become official winners only after the election closes.
         position.winners = position.candidates
           .filter((candidate) => candidate.votes === highestVotes)
           .map((candidate) => ({
