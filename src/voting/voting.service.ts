@@ -58,6 +58,11 @@ interface ElectionParticipationRow {
   has_voted: boolean;
 }
 
+interface DailyBallotSubmissionRow {
+  date: string;
+  submissions: number;
+}
+
 @Injectable()
 export class VotingService {
   constructor(private readonly databaseService: DatabaseService) {}
@@ -114,6 +119,51 @@ export class VotingService {
       totalVoted,
       totalNotVoted: totalEligible - totalVoted,
       voters,
+    };
+  }
+
+  // ADMIN: GET DAILY BALLOT SUBMISSIONS
+
+  async getElectionParticipationTrend(electionId: string, days: number = 7) {
+    if (![7, 14, 30].includes(days)) {
+      throw new BadRequestException('Days must be 7, 14, or 30');
+    }
+
+    const electionResult = await this.databaseService.query<ElectionRecord>(
+      `SELECT id, status
+       FROM elections
+       WHERE id = $1`,
+      [electionId],
+    );
+
+    if (!electionResult.rows[0]) {
+      throw new NotFoundException('Election not found');
+    }
+
+    const result = await this.databaseService.query<DailyBallotSubmissionRow>(
+      `SELECT
+            TO_CHAR(calendar.day, 'YYYY-MM-DD') AS date,
+            COUNT(ballots.id)::int AS submissions
+         FROM generate_series(
+            CURRENT_DATE - ($2::int - 1),
+            CURRENT_DATE,
+            INTERVAL '1 day'
+         ) AS calendar(day)
+         LEFT JOIN election_ballots ballots
+           ON ballots.election_id = $1
+           AND DATE(ballots.submitted_at) = calendar.day::date
+         GROUP BY calendar.day
+         ORDER BY calendar.day ASC`,
+      [electionId, days],
+    );
+
+    return {
+      electionId,
+      days,
+      submissions: result.rows.map((row) => ({
+        date: row.date,
+        count: Number(row.submissions),
+      })),
     };
   }
 

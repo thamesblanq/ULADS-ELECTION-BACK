@@ -2,7 +2,9 @@ import {
   Controller,
   Get,
   Param,
+  ParseIntPipe,
   ParseUUIDPipe,
+  Query,
   UseGuards,
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
@@ -24,5 +26,19 @@ export class AdminVotingController {
     @Param('electionId', ParseUUIDPipe) electionId: string,
   ) {
     return this.votingService.getElectionParticipation(electionId);
+  }
+
+  @Get('elections/:electionId/participation/trend')
+  @ApiOperation({
+    summary: 'Get daily ballot submissions for an election',
+  })
+  getElectionParticipationTrend(
+    @Param('electionId', ParseUUIDPipe) electionId: string,
+    @Query('days', new ParseIntPipe({ optional: true })) days?: number,
+  ) {
+    return this.votingService.getElectionParticipationTrend(
+      electionId,
+      days ?? 7,
+    );
   }
 }
