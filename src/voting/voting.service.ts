@@ -14,6 +14,11 @@ export interface ElectionRecord {
   status: string;
 }
 
+export interface StudentRecord {
+  id: string;
+  academic_class: string;
+}
+
 export interface VoterRecord {
   id: string;
   has_voted: boolean;
@@ -52,95 +57,130 @@ export class VotingService {
   // GET BALLOT
 
   async getBallot(electionId: string, studentId: string) {
-    const electionResult = await this.databaseService.query<ElectionRecord>(
-      `SELECT id, status
-       FROM elections
-       WHERE id = $1`,
-      [electionId],
-    );
-
-    const election = electionResult.rows[0];
-
-    if (!election) {
-      throw new NotFoundException('Election not found');
-    }
-
-    if (election.status !== 'active') {
-      throw new BadRequestException(
-        'Voting is not currently open for this election',
+    return this.databaseService.transaction(async (client) => {
+      const electionResult = await client.query<ElectionRecord>(
+        `SELECT id, status
+         FROM elections
+         WHERE id = $1
+         FOR SHARE`,
+        [electionId],
       );
-    }
 
-    // Verify that the student is enrolled in this election.
+      const election = electionResult.rows[0];
 
-    const voterResult = await this.databaseService.query<VoterRecord>(
-      `SELECT id, has_voted
-       FROM election_voters
-       WHERE election_id = $1
-         AND student_id = $2`,
-      [electionId, studentId],
-    );
-
-    const voter = voterResult.rows[0];
-
-    if (!voter) {
-      throw new ForbiddenException(
-        'You are not eligible to vote in this election',
-      );
-    }
-
-    // Retrieve positions and approved candidates.
-
-    const result = await this.databaseService.query<BallotRow>(
-      `SELECT
-        ep.id AS position_id,
-        ep.title AS position_title,
-        ep.description AS position_description,
-        c.id AS candidate_id,
-        c.full_name AS candidate_name,
-        c.academic_level,
-        c.photo_url,
-        c.manifesto
-      FROM election_positions ep
-      LEFT JOIN candidates c
-        ON c.position_id = ep.id
-        AND c.status = 'approved'
-      WHERE ep.election_id = $1
-      ORDER BY
-        ep.display_order ASC,
-        ep.created_at ASC,
-        c.created_at ASC`,
-      [electionId],
-    );
-
-    const positions = new Map<string, BallotPosition>();
-
-    for (const row of result.rows) {
-      if (!positions.has(row.position_id)) {
-        positions.set(row.position_id, {
-          id: row.position_id,
-          title: row.position_title,
-          description: row.position_description,
-          candidates: [],
-        });
+      if (!election) {
+        throw new NotFoundException('Election not found');
       }
 
-      if (row.candidate_id) {
-        positions.get(row.position_id)?.candidates.push({
-          id: row.candidate_id,
-          fullName: row.candidate_name ?? '',
-          academicLevel: row.academic_level,
-          photoUrl: row.photo_url,
-          manifesto: row.manifesto,
-        });
+      if (election.status !== 'active') {
+        throw new BadRequestException(
+          'Voting is not currently open for this election',
+        );
       }
-    }
 
-    return {
-      electionId,
-      hasVoted: voter.has_voted,
-      positions: Array.from(positions.values()),
-    };
+      // Only approved students are eligible to vote.
+
+      const studentResult = await client.query<StudentRecord>(
+        `SELECT id, academic_class
+         FROM students
+         WHERE id = $1
+           AND registration_status = 'approved'
+         FOR SHARE`,
+        [studentId],
+      );
+
+      const student = studentResult.rows[0];
+
+      if (!student) {
+        throw new ForbiddenException(
+          'Only approved students can vote in this election',
+        );
+      }
+
+      // Automatically create the voter's record.
+      // No administrator enrolment is required.
+
+      await client.query(
+        `INSERT INTO election_voters (
+          election_id,
+          student_id,
+          academic_class_snapshot
+        )
+        VALUES ($1, $2, $3)
+        ON CONFLICT (election_id, student_id)
+        DO NOTHING`,
+        [electionId, studentId, student.academic_class],
+      );
+
+      const voterResult = await client.query<VoterRecord>(
+        `SELECT id, has_voted
+         FROM election_voters
+         WHERE election_id = $1
+           AND student_id = $2`,
+        [electionId, studentId],
+      );
+
+      const voter = voterResult.rows[0];
+
+      if (!voter) {
+        throw new ConflictException(
+          'Unable to establish your voting eligibility. Please try again.',
+        );
+      }
+
+      // Retrieve positions and approved candidates.
+
+      const result = await client.query<BallotRow>(
+        `SELECT
+          ep.id AS position_id,
+          ep.title AS position_title,
+          ep.description AS position_description,
+          c.id AS candidate_id,
+          c.full_name AS candidate_name,
+          c.academic_level,
+          c.photo_url,
+          c.manifesto
+        FROM election_positions ep
+        LEFT JOIN candidates c
+          ON c.position_id = ep.id
+          AND c.status = 'approved'
+        WHERE ep.election_id = $1
+        ORDER BY
+          ep.display_order ASC,
+          ep.created_at ASC,
+          c.created_at ASC`,
+        [electionId],
+      );
+
+      const positions = new Map<string, BallotPosition>();
+
+      for (const row of result.rows) {
+        if (!positions.has(row.position_id)) {
+          positions.set(row.position_id, {
+            id: row.position_id,
+            title: row.position_title,
+            description: row.position_description,
+            candidates: [],
+          });
+        }
+
+        if (row.candidate_id) {
+          positions.get(row.position_id)?.candidates.push({
+            id: row.candidate_id,
+            fullName: row.candidate_name ?? '',
+            academicLevel: row.academic_level,
+            photoUrl: row.photo_url,
+            manifesto: row.manifesto,
+          });
+        }
+      }
+
+      return {
+        electionId,
+        hasVoted: voter.has_voted,
+        positions: Array.from(positions.values()),
+      };
+    });
   }
 
   // SUBMIT BALLOT
@@ -150,7 +190,9 @@ export class VotingService {
     studentId: string,
     dto: SubmitBallotDto,
   ) {
-    const positionIds = dto.selections.map((selection) => selection.positionId);
+    const selections = dto.selections ?? [];
+
+    const positionIds = selections.map((selection) => selection.positionId);
 
     if (new Set(positionIds).size !== positionIds.length) {
       throw new BadRequestException(
@@ -159,7 +201,7 @@ export class VotingService {
     }
 
     return this.databaseService.transaction(async (client) => {
-      // Lock the election while processing the ballot.
+      // Confirm that the election exists and is active.
 
       const electionResult = await client.query<ElectionRecord>(
         `SELECT id, status
@@ -181,7 +223,40 @@ export class VotingService {
         );
       }
 
-      // Lock the student's voter record to prevent duplicate submissions.
+      // Recheck approval inside the transaction.
+
+      const studentResult = await client.query<StudentRecord>(
+        `SELECT id, academic_class
+         FROM students
+         WHERE id = $1
+           AND registration_status = 'approved'
+         FOR SHARE`,
+        [studentId],
+      );
+
+      const student = studentResult.rows[0];
+
+      if (!student) {
+        throw new ForbiddenException(
+          'Only approved students can vote in this election',
+        );
+      }
+
+      // Automatically establish the student's voter record.
+
+      await client.query(
+        `INSERT INTO election_voters (
+          election_id,
+          student_id,
+          academic_class_snapshot
+        )
+        VALUES ($1, $2, $3)
+        ON CONFLICT (election_id, student_id)
+        DO NOTHING`,
+        [electionId, studentId, student.academic_class],
+      );
+
+      // Lock the voter record to prevent concurrent duplicate submissions.
 
       const voterResult = await client.query<VoterRecord>(
         `SELECT id, has_voted
@@ -195,8 +270,8 @@ export class VotingService {
       const voter = voterResult.rows[0];
 
       if (!voter) {
-        throw new ForbiddenException(
-          'You are not eligible to vote in this election',
+        throw new ConflictException(
+          'Unable to establish your voting eligibility. Please try again.',
         );
       }
 
@@ -206,7 +281,7 @@ export class VotingService {
 
       // Validate every candidate selection.
 
-      for (const selection of dto.selections) {
+      for (const selection of selections) {
         const candidateResult = await client.query(
           `SELECT c.id
            FROM candidates c
@@ -226,7 +301,8 @@ export class VotingService {
         }
       }
 
-      // Create the ballot without storing the student's identity.
+      // Create an anonymous ballot.
+      // The student's identity is not stored in this table.
 
       const ballotResult = await client.query<{
         id: string;
@@ -240,9 +316,10 @@ export class VotingService {
 
       const ballot = ballotResult.rows[0];
 
-      // Store the selected candidates.
+      // Store candidate selections.
+      // An empty selections array represents abstention on every position.
 
-      for (const selection of dto.selections) {
+      for (const selection of selections) {
         await client.query(
           `INSERT INTO ballot_selections (
             ballot_id,
@@ -255,7 +332,7 @@ export class VotingService {
         );
       }
 
-      // Mark the student as having voted.
+      // Update the separate voter participation record.
 
       await client.query(
         `UPDATE election_voters
