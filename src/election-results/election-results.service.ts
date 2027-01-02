@@ -12,7 +12,14 @@ export interface ElectionRecord {
   status: string;
 }
 
-export interface PositionResult {
+interface TurnoutStatistics {
+  total_voters: string;
+  total_voted: string;
+  turnout_percentage: string;
+  total_ballots: string;
+}
+
+interface PositionResult {
   position_id: string;
   position_title: string;
   candidate_id: string | null;
@@ -21,13 +28,7 @@ export interface PositionResult {
   photo_url: string | null;
   votes: number;
   percentage: number;
-}
-
-export interface TurnoutStatistics {
-  total_voters: string;
-  total_voted: string;
-  turnout_percentage: string;
-  total_ballots: string;
+  total_ballots: number;
 }
 
 export interface CandidateResult {
@@ -42,7 +43,9 @@ export interface CandidateResult {
 export interface PositionSummary {
   positionId: string;
   positionTitle: string;
+  totalBallots: number;
   totalVotes: number;
+  abstentions: number;
   candidates: CandidateResult[];
   winners: {
     candidateId: string;
@@ -58,8 +61,6 @@ export class ElectionResultsService {
 
   async getElectionResults(electionId: string) {
     return this.databaseService.transaction(async (client) => {
-      // All result queries use the same database transaction.
-
       const electionResult = await client.query<ElectionRecord>(
         `SELECT id, title, status
          FROM elections
@@ -79,17 +80,21 @@ export class ElectionResultsService {
         );
       }
 
+      // Count every approved student as eligible, including students
+      // who never opened their ballot.
       const turnoutResult = await client.query<TurnoutStatistics>(
         `SELECT
-          COUNT(ev.id)::TEXT AS total_voters,
+          COUNT(s.id)::TEXT AS total_voters,
 
-          COUNT(ev.id)
-            FILTER (WHERE ev.has_voted = TRUE)::TEXT AS total_voted,
+          COUNT(s.id)
+            FILTER (WHERE COALESCE(ev.has_voted, FALSE) = TRUE)::TEXT
+            AS total_voted,
 
           COALESCE(
             ROUND(
-              COUNT(ev.id) FILTER (WHERE ev.has_voted = TRUE) * 100.0
-              / NULLIF(COUNT(ev.id), 0),
+              COUNT(s.id)
+                FILTER (WHERE COALESCE(ev.has_voted, FALSE) = TRUE)
+              * 100.0 / NULLIF(COUNT(s.id), 0),
               2
             ),
             0
@@ -101,13 +106,20 @@ export class ElectionResultsService {
             WHERE election_id = $1
           ) AS total_ballots
 
-        FROM election_voters ev
-        WHERE ev.election_id = $1`,
+        FROM students s
+
+        LEFT JOIN election_voters ev
+          ON ev.student_id = s.id
+          AND ev.election_id = $1
+
+        WHERE s.registration_status = 'approved'`,
         [electionId],
       );
 
       const turnout = turnoutResult.rows[0];
 
+      // Count candidate votes. Percentages use submitted ballots as
+      // the denominator so abstentions are reflected in the results.
       const results = await client.query<PositionResult>(
         `WITH candidate_votes AS (
           SELECT
@@ -117,7 +129,13 @@ export class ElectionResultsService {
             c.full_name AS candidate_name,
             c.academic_level,
             c.photo_url,
-            COUNT(bs.id)::INTEGER AS votes
+            COUNT(bs.candidate_id)::INTEGER AS votes,
+
+            (
+              SELECT COUNT(*)::INTEGER
+              FROM election_ballots
+              WHERE election_id = $1
+            ) AS total_ballots
 
           FROM election_positions ep
 
@@ -127,6 +145,7 @@ export class ElectionResultsService {
 
           LEFT JOIN ballot_selections bs
             ON bs.candidate_id = c.id
+            AND bs.position_id = ep.id
             AND bs.election_id = $1
 
           WHERE ep.election_id = $1
@@ -141,16 +160,6 @@ export class ElectionResultsService {
             c.academic_level,
             c.photo_url,
             c.created_at
-        ),
-
-        position_totals AS (
-          SELECT
-            *,
-            SUM(votes) OVER (
-              PARTITION BY position_id
-            ) AS total_position_votes
-
-          FROM candidate_votes
         )
 
         SELECT
@@ -161,20 +170,21 @@ export class ElectionResultsService {
           academic_level,
           photo_url,
           votes,
+          total_ballots,
 
           COALESCE(
             ROUND(
-              votes * 100.0 / NULLIF(total_position_votes, 0),
+              votes * 100.0 / NULLIF(total_ballots, 0),
               2
             ),
             0
           )::FLOAT AS percentage
 
-        FROM position_totals
+        FROM candidate_votes
 
         ORDER BY
           position_title ASC,
-          votes DESC NULLS LAST,
+          votes DESC,
           candidate_name ASC NULLS LAST`,
         [electionId],
       );
@@ -186,7 +196,9 @@ export class ElectionResultsService {
           positions.set(result.position_id, {
             positionId: result.position_id,
             positionTitle: result.position_title,
+            totalBallots: result.total_ballots,
             totalVotes: 0,
+            abstentions: 0,
             candidates: [],
             winners: [],
             isTie: false,
@@ -195,7 +207,6 @@ export class ElectionResultsService {
 
         const position = positions.get(result.position_id)!;
 
-        // A LEFT JOIN can return a position with no approved candidates.
         if (result.candidate_id === null) {
           continue;
         }
@@ -213,6 +224,11 @@ export class ElectionResultsService {
       }
 
       for (const position of positions.values()) {
+        position.abstentions = Math.max(
+          0,
+          position.totalBallots - position.totalVotes,
+        );
+
         if (position.candidates.length === 0) {
           continue;
         }
@@ -221,7 +237,6 @@ export class ElectionResultsService {
           ...position.candidates.map((candidate) => candidate.votes),
         );
 
-        // Do not declare a winner when no votes were cast for this position.
         if (highestVotes === 0) {
           continue;
         }
