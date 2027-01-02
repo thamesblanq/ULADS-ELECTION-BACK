@@ -1,4 +1,4 @@
-import { ArrayMinSize, IsArray, IsUUID, ValidateNested } from 'class-validator';
+import { IsArray, IsUUID, ValidateNested } from 'class-validator';
 import { Type } from 'class-transformer';
 import { ApiProperty } from '@nestjs/swagger';
 
@@ -21,10 +21,11 @@ export class BallotSelectionDto {
 export class SubmitBallotDto {
   @ApiProperty({
     type: [BallotSelectionDto],
-    description: 'Candidate selections for the election positions',
+    description:
+      'Candidate selections. An empty array means the student abstained from every position.',
+    example: [],
   })
   @IsArray()
-  @ArrayMinSize(1)
   @ValidateNested({ each: true })
   @Type(() => BallotSelectionDto)
   selections: BallotSelectionDto[];
