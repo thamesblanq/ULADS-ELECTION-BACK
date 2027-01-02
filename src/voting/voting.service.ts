@@ -50,9 +50,72 @@ export interface BallotCandidate {
   manifesto: string | null;
 }
 
+interface ElectionParticipationRow {
+  id: string;
+  full_name: string | null;
+  matric_number: string;
+  academic_class: string;
+  has_voted: boolean;
+}
+
 @Injectable()
 export class VotingService {
   constructor(private readonly databaseService: DatabaseService) {}
+
+  // ADMIN: GET ELECTION PARTICIPATION
+
+  async getElectionParticipation(electionId: string) {
+    const electionResult = await this.databaseService.query<ElectionRecord>(
+      `SELECT id, status
+       FROM elections
+       WHERE id = $1`,
+      [electionId],
+    );
+
+    const election = electionResult.rows[0];
+
+    if (!election) {
+      throw new NotFoundException('Election not found');
+    }
+
+    const result = await this.databaseService.query<ElectionParticipationRow>(
+      `SELECT
+          s.id,
+          s.full_name,
+          s.matric_number,
+          s.academic_class,
+          COALESCE(ev.has_voted, FALSE) AS has_voted
+        FROM students s
+        LEFT JOIN election_voters ev
+          ON ev.student_id = s.id
+          AND ev.election_id = $1
+        WHERE s.registration_status = 'approved'
+        ORDER BY
+          s.full_name ASC NULLS LAST,
+          s.matric_number ASC`,
+      [electionId],
+    );
+
+    const voters = result.rows.map((row) => ({
+      id: row.id,
+      fullName: row.full_name ?? 'Unnamed student',
+      matricNumber: row.matric_number,
+      academicClass: row.academic_class,
+      hasVoted: row.has_voted,
+    }));
+
+    const totalEligible = voters.length;
+    const totalVoted = voters.filter((voter) => voter.hasVoted).length;
+
+    return {
+      electionId,
+      electionStatus: election.status,
+      totalEligible,
+      totalVoted,
+      totalNotVoted: totalEligible - totalVoted,
+      voters,
+    };
+  }
 
   // GET BALLOT
 
@@ -78,8 +141,6 @@ export class VotingService {
         );
       }
 
-      // Only approved students are eligible to vote.
-
       const studentResult = await client.query<StudentRecord>(
         `SELECT id, academic_class
          FROM students
@@ -96,9 +157,6 @@ export class VotingService {
           'Only approved students can vote in this election',
         );
       }
-
-      // Automatically create the voter's record.
-      // No administrator enrolment is required.
 
       await client.query(
         `INSERT INTO election_voters (
@@ -127,8 +185,6 @@ export class VotingService {
           'Unable to establish your voting eligibility. Please try again.',
         );
       }
-
-      // Retrieve positions and approved candidates.
 
       const result = await client.query<BallotRow>(
         `SELECT
@@ -201,8 +257,6 @@ export class VotingService {
     }
 
     return this.databaseService.transaction(async (client) => {
-      // Confirm that the election exists and is active.
-
       const electionResult = await client.query<ElectionRecord>(
         `SELECT id, status
          FROM elections
@@ -223,8 +277,6 @@ export class VotingService {
         );
       }
 
-      // Recheck approval inside the transaction.
-
       const studentResult = await client.query<StudentRecord>(
         `SELECT id, academic_class
          FROM students
@@ -242,8 +294,6 @@ export class VotingService {
         );
       }
 
-      // Automatically establish the student's voter record.
-
       await client.query(
         `INSERT INTO election_voters (
           election_id,
@@ -255,8 +305,6 @@ export class VotingService {
         DO NOTHING`,
         [electionId, studentId, student.academic_class],
       );
-
-      // Lock the voter record to prevent concurrent duplicate submissions.
 
       const voterResult = await client.query<VoterRecord>(
         `SELECT id, has_voted
@@ -279,8 +327,6 @@ export class VotingService {
         throw new ConflictException('You have already submitted your ballot');
       }
 
-      // Validate every candidate selection.
-
       for (const selection of selections) {
         const candidateResult = await client.query(
           `SELECT c.id
@@ -301,9 +347,6 @@ export class VotingService {
         }
       }
 
-      // Create an anonymous ballot.
-      // The student's identity is not stored in this table.
-
       const ballotResult = await client.query<{
         id: string;
         submitted_at: Date;
@@ -315,9 +358,6 @@ export class VotingService {
       );
 
       const ballot = ballotResult.rows[0];
-
-      // Store candidate selections.
-      // An empty selections array represents abstention on every position.
 
       for (const selection of selections) {
         await client.query(
@@ -331,8 +371,6 @@ export class VotingService {
           [ballot.id, electionId, selection.positionId, selection.candidateId],
         );
       }
-
-      // Update the separate voter participation record.
 
       await client.query(
         `UPDATE election_voters
