@@ -216,29 +216,49 @@ export class ElectionsService {
 
       const isActiveElection = existingElection.status === 'active';
 
-      if (isActiveElection) {
-        const isChangingElectionDetails =
-          dto.title !== undefined ||
-          dto.description !== undefined ||
-          dto.startsAt !== undefined ||
-          dto.endsAt !== undefined;
+      // Active elections cannot have their start date changed.
+      if (isActiveElection && dto.startsAt !== undefined) {
+        throw new BadRequestException(
+          'The start date of an active election cannot be changed.',
+        );
+      }
 
-        if (isChangingElectionDetails || nextStatus !== 'closed') {
-          throw new BadRequestException(
-            'An active election can only be closed. Its details cannot be modified.',
-          );
-        }
+      // Only title, description, end date and closing an election
+      // are permitted while an election is active.
+      if (
+        isActiveElection &&
+        nextStatus !== 'active' &&
+        nextStatus !== 'closed'
+      ) {
+        throw new BadRequestException(
+          'An active election can only remain active or be closed.',
+        );
       }
 
       const startsAt =
         existingElection.status !== 'active' && nextStatus === 'active'
           ? new Date().toISOString()
-          : (dto.startsAt ?? existingElection.starts_at?.toISOString() ?? null);
+          : (existingElection.starts_at?.toISOString() ?? null);
 
       const endsAt =
         dto.endsAt ?? existingElection.ends_at?.toISOString() ?? null;
 
       this.validateDates(startsAt, endsAt);
+
+      // An active election's end date cannot be moved into the past.
+      if (
+        isActiveElection &&
+        dto.endsAt !== undefined &&
+        new Date(dto.endsAt).getTime() <= Date.now()
+      ) {
+        throw new BadRequestException(
+          'The end date of an active election must be in the future.',
+        );
+      }
+
+      const updatedTitle = dto.title?.trim() ?? existingElection.title;
+      const updatedDescription =
+        dto.description?.trim() ?? existingElection.description;
 
       const result = await client.query<Election>(
         `UPDATE elections
@@ -251,14 +271,7 @@ export class ElectionsService {
            updated_at = NOW()
          WHERE id = $6
          RETURNING *`,
-        [
-          dto.title?.trim() ?? existingElection.title,
-          dto.description?.trim() ?? existingElection.description,
-          nextStatus,
-          startsAt,
-          endsAt,
-          id,
-        ],
+        [updatedTitle, updatedDescription, nextStatus, startsAt, endsAt, id],
       );
 
       const updatedElection = result.rows[0];
@@ -295,8 +308,20 @@ export class ElectionsService {
         entityId: updatedElection.id,
         description,
         metadata: {
-          previousStatus: existingElection.status,
-          newStatus: updatedElection.status,
+          previousValues: {
+            title: existingElection.title,
+            description: existingElection.description,
+            status: existingElection.status,
+            startsAt: existingElection.starts_at,
+            endsAt: existingElection.ends_at,
+          },
+          newValues: {
+            title: updatedElection.title,
+            description: updatedElection.description,
+            status: updatedElection.status,
+            startsAt: updatedElection.starts_at,
+            endsAt: updatedElection.ends_at,
+          },
         },
       });
 
